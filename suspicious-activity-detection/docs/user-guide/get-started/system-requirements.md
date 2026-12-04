@@ -91,7 +91,7 @@ inputs or outputs:
   - **Output:** 2D keypoints used to detect hand-near-body or pocket-region
     interactions; non-suspicious frames short-circuit and emit a `no_match`
     result without invoking the VLM.
-  - **Target devices:** Intel CPU or GPU via OpenVINO (`POSE_DEVICE`).
+  - **Target devices:** Intel CPU via OpenVINO.
 
 - **VLM Concealment Confirmation (Behavioral Analysis):**
   - **Model:** `Qwen/Qwen2.5-VL-7B-Instruct` Vision Language Model

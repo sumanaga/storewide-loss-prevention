@@ -185,13 +185,14 @@ ensure_python_env() {
         _fetch_export_tool "export_model.py" "${SCRIPT_DIR}/export_model.py"
         _fetch_export_tool "requirements.txt" "${SCRIPT_DIR}/export_requirements.txt"
         echo "  ✓ Export tools downloaded"
-        
-        # Patch export_requirements.txt to use available OpenVINO versions
-        # OVMS releases/2026/0 branch uses rc3 versions that don't exist on PyPI
-        sed -i 's/openvino-tokenizers==2026\.0\.0rc3/openvino-tokenizers==2026.3.0.0/g' "${SCRIPT_DIR}/export_requirements.txt"
-        sed -i 's/openvino==2026\.0\.0rc3/openvino==2026.3.0/g' "${SCRIPT_DIR}/export_requirements.txt"
-        echo "  ✓ Patched OpenVINO package versions (2026.0.0rc3 → 2026.3.0)"
     fi
+
+    # Patches are idempotent and run every time so pre-existing requirement files get fixed too.
+    # OVMS releases/2026/0 branch uses rc3 versions that don't exist on PyPI
+    sed -i 's/openvino-tokenizers==2026\.0\.0rc3/openvino-tokenizers==2026.3.0.0/g' "${SCRIPT_DIR}/export_requirements.txt"
+    sed -i 's/openvino==2026\.0\.0rc3/openvino==2026.3.0/g' "${SCRIPT_DIR}/export_requirements.txt"
+    # numpy 2.2.6 has no Python 3.14 wheels (Ubuntu 26.04); keep the pin for older Pythons (Ubuntu 24.04 = 3.12)
+    sed -i 's/^numpy==2\.2\.6[[:space:]]*$/numpy==2.2.6; python_version < "3.14"\nnumpy>=2.3.3,<2.5; python_version >= "3.14"/' "${SCRIPT_DIR}/export_requirements.txt"
 
     if [ ! -d "${SCRIPT_DIR}/venv" ] || [ ! -f "${SCRIPT_DIR}/venv/bin/pip" ]; then
         echo "  Creating Python virtual environment..."

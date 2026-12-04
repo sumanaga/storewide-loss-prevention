@@ -57,7 +57,7 @@ services:
       POSE_FRAMES_COUNT: ${BA_POSE_FRAMES:-15}
       POSE_CONFIDENCE_THRESHOLD: ${BA_CONFIDENCE:-0.3}
       YOLO_POSE_MODEL: /models/yolo_models/yolo26n-pose/yolo26n-pose.xml
-      GST_INFERENCE_DEVICE: ${BA_GST_DEVICE:-CPU}
+      GST_INFERENCE_DEVICE: CPU
       VLM_ENDPOINT: ${VLM_ENDPOINT:-http://ovms-vlm:8001}
       VLM_MODEL_NAME: ${VLM_MODEL_NAME:-Qwen/Qwen2.5-VL-7B-Instruct}
       VLM_ENABLED: ${VLM_ENABLED:-true}

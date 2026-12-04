@@ -355,7 +355,7 @@ services:
     group_add:
       - "109"
       - "110"
-      - "992"
+      - "${RENDER_GROUP_ID:-992}"
     device_cgroup_rules:
       - "c 189:* rmw"
       - "c 209:* rmw"
@@ -416,7 +416,7 @@ services:
     group_add:
       - "109"
       - "110"
-      - "992"
+      - "${RENDER_GROUP_ID:-992}"
     device_cgroup_rules:
       - "c 189:* rmw"
       - "c 209:* rmw"

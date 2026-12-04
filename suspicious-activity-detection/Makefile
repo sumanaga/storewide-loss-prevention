@@ -28,6 +28,15 @@ USES_NPU := $(shell grep -Eq '^(DETECT_DEVICE|REID_DEVICE)[[:space:]]*=[[:space:
 # The real NPU device node is /dev/accel/accel0 (/dev/accel itself is a
 # directory, so it can exist without a working NPU).
 NPU_PRESENT := $(shell ls /dev/accel/accel* >/dev/null 2>&1 && echo true || echo false)
+# Render group GID differs per OS release; precedence: environment/make arg > configs/.env.example > host auto-detect.
+HOST_RENDER_GID := $(shell stat -c %g /dev/dri/renderD* 2>/dev/null | head -n1)
+ifeq ($(origin RENDER_GROUP_ID),undefined)
+RENDER_GROUP_ID := $(shell grep -E '^RENDER_GROUP_ID=' configs/.env.example 2>/dev/null | tail -n1 | cut -d= -f2- | awk '{print $$1}' | tr -d '"')
+endif
+ifeq ($(strip $(RENDER_GROUP_ID)),)
+RENDER_GROUP_ID := $(HOST_RENDER_GID)
+endif
+export RENDER_GROUP_ID
 ifeq ($(USES_NPU),true)
 	COMPOSE_ALL := $(COMPOSE_ALL) -f $(NPU_OVERRIDE)
 endif
@@ -116,6 +125,12 @@ validate-device:
 		echo "\033[1;31mERROR: DEVICE='$(DEVICE)' requires an Intel NPU, but no NPU device node (/dev/accel/accel0) was found on this host.\033[0m"; \
 		echo "Use a non-NPU profile, for example: make up DEVICE=all-gpu-cpu.env"; \
 		echo "For CPU-only systems, use: make up DEVICE=all-cpu.env"; \
+		exit 1; \
+	fi
+	@if [ -n "$(HOST_RENDER_GID)" ] && [ "$(RENDER_GROUP_ID)" != "$(HOST_RENDER_GID)" ]; then \
+		echo "\033[1;31mERROR: RENDER_GROUP_ID=$(RENDER_GROUP_ID) does not match the host GPU render group GID ($(HOST_RENDER_GID), owner of /dev/dri/renderD*).\033[0m"; \
+		echo "The render group GID differs between OS releases (e.g. Ubuntu 24.04 vs 26.04); containers would fail to access the GPU/NPU."; \
+		echo "Set RENDER_GROUP_ID=$(HOST_RENDER_GID) in configs/.env.example (or leave it empty to auto-detect) and re-run."; \
 		exit 1; \
 	fi
 

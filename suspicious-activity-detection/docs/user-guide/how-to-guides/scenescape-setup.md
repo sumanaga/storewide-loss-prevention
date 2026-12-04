@@ -299,7 +299,7 @@ These are generated automatically by `init.sh` — do not edit them manually.
 | `DETECT_MODEL_PRECISION` | Detection model precision. | `FP16` |
 | `REID_MODEL` | Person re-identification model name. | `person-reidentification-retail-0277` |
 | `REID_MODEL_PRECISION` | ReID model precision. | `FP16` |
-| `RENDER_GROUP_ID` | Linux render group GID for GPU access inside containers. Find your host value with `getent group render \| cut -d: -f3`. | `992` |
+| `RENDER_GROUP_ID` | GID owning `/dev/dri/renderD*`, used for GPU/NPU access inside containers. Differs per OS release (e.g. `992` on Ubuntu 24.04, `990` on Ubuntu 26.04). Leave empty to auto-detect; check with `stat -c '%n %g' /dev/dri/renderD*`. | auto-detected |
 
 ## Troubleshooting
 
@@ -338,8 +338,9 @@ Ensure the host exposes the required devices:
 Check the render group GID matches your host:
 
 ```bash
-getent group render | cut -d: -f3
+stat -c '%n %g' /dev/dri/renderD*
 ```
 
-Update `RENDER_GROUP_ID` in `configs/.env.example` if it differs from the
-default (`992`).
+`RENDER_GROUP_ID` is auto-detected when left empty in `configs/.env.example`.
+If you set it explicitly, it must match this value; `make up` fails with an
+error on a mismatch. Re-run `make up` after changing it.

@@ -262,6 +262,15 @@ if [ -f "${ENV_EXAMPLE}" ]; then
     echo "  Loaded SAD MCP settings from ${ENV_EXAMPLE}"
 fi
 
+# ---- GPU render group: environment > configs/.env.example > host /dev/dri auto-detect ----
+if [ -z "${RENDER_GROUP_ID:-}" ] && [ -f "${ENV_EXAMPLE}" ]; then
+    RENDER_GROUP_ID="$(grep -E '^RENDER_GROUP_ID=' "${ENV_EXAMPLE}" | tail -n1 | cut -d= -f2- | awk '{print $1}' | tr -d '"')"
+fi
+if [ -z "${RENDER_GROUP_ID:-}" ]; then
+    RENDER_GROUP_ID="$(stat -c %g /dev/dri/renderD* 2>/dev/null | head -n1)"
+fi
+echo "  RENDER_GROUP_ID=${RENDER_GROUP_ID:-<unset, no /dev/dri render node found>}"
+
 # Source device resource config (all-gpu-cpu.env, all-gpu.env, or all-cpu.env)
 RESOURCE_CONFIG="${RESOURCE_CONFIG:-configs/res/all-gpu-cpu.env}"
 RESOURCE_CONFIG_PATH="${APP_DIR}/${RESOURCE_CONFIG}"
@@ -524,6 +533,9 @@ DETECT_MODEL_PRECISION=${DETECT_MODEL_PRECISION}
 REID_MODEL=${REID_MODEL}
 REID_MODEL_PRECISION=${REID_MODEL_PRECISION}
 OVMS_IMAGE_TAG=${OVMS_IMAGE_TAG:-2026.1-gpu}
+
+# ---- GPU/NPU device access (host render group GID) ----
+RENDER_GROUP_ID=${RENDER_GROUP_ID}
 
 # ---- Device Resource Config (ITEP-92805: persisted so make up auto-applies NPU overlay) ----
 RESOURCE_CONFIG=${RESOURCE_CONFIG}
