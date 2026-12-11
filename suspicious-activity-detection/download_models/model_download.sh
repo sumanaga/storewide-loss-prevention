@@ -76,6 +76,11 @@ REID_DIR="${MODELS_DIR}/reid_models"
 OMZ_BASE_URL="https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1"
 MODEL_PROC_DIR="${PROJECT_ROOT}/../scenescape/dlstreamer-pipeline-server/model-proc-files"
 
+# Abort stalled transfers (e.g. behind a broken proxy) instead of hanging forever.
+CURL_OPTS=(-fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 2)
+# Overall deadline (minutes) for all parallel downloads; unfinished jobs are stopped after it.
+MODEL_DOWNLOAD_TIMEOUT_MIN="${MODEL_DOWNLOAD_TIMEOUT_MIN:-120}"
+
 POTENTIAL_SOURCE_DIRS=(
     "${HOME}/ovms-vlm/models"
     "/opt/ovms/models"
@@ -110,11 +115,54 @@ check_vlm_model() {
 
 check_yolo_model() {
     local target_dir="${YOLO_MODELS_DIR}/${YOLO_MODEL_NAME}"
-    if [ -f "${target_dir}/${YOLO_MODEL_NAME}.xml" ] && [ -f "${target_dir}/${YOLO_MODEL_NAME}.bin" ]; then
+    if is_valid_ir "${target_dir}/${YOLO_MODEL_NAME}.xml" "${target_dir}/${YOLO_MODEL_NAME}.bin"; then
         echo "  ✓ YOLO model found (OpenVINO IR)"
         return 0
     fi
     return 1
+}
+
+# $1 = URL, $2 = destination file
+fetch_file() {
+    if ! curl "${CURL_OPTS[@]}" -o "$2" "$1"; then
+        echo "  ✗ Download failed: $1"
+        echo "    Check network/proxy settings (http_proxy, https_proxy, no_proxy)."
+        rm -f "$2"
+        return 1
+    fi
+}
+
+# Prints why a model file is unusable; prints nothing if it looks valid. $1 = path, $2 = xml|bin
+ir_file_problem() {
+    if [ ! -s "$1" ]; then
+        echo "missing or empty"
+    elif head -c 256 "$1" | grep -aqiE '<(!doctype|html)'; then
+        echo "contains an HTML page instead of model data (proxy/captive portal or wrong URL?)"
+    elif [ "$2" = "xml" ] && ! head -c 64 "$1" | grep -q '<?xml'; then
+        echo "is not an OpenVINO IR XML file"
+    fi
+}
+
+is_valid_ir() {
+    [ -z "$(ir_file_problem "$1" xml)" ] && [ -z "$(ir_file_problem "$2" bin)" ]
+}
+
+# $1 = model label, $2 = xml path, $3 = bin path
+report_invalid_ir() {
+    echo "  ✗ $1: model files are missing or invalid"
+    local problem
+    problem="$(ir_file_problem "$2" xml)"; [ -n "${problem}" ] && echo "      $2: ${problem}"
+    problem="$(ir_file_problem "$3" bin)"; [ -n "${problem}" ] && echo "      $3: ${problem}"
+    return 0
+}
+
+# Kill a background job together with all of its descendants (pip, python, curl, ...).
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do
+        kill_tree "${child}"
+    done
+    kill -TERM "$1" 2>/dev/null || true
 }
 
 patch_graph_pbtxt_paths() {
@@ -177,13 +225,13 @@ ensure_python_env() {
         local cdn_base="https://cdn.jsdelivr.net/gh/openvinotoolkit/model_server@releases/2026/0/demos/common/export_models"
         _fetch_export_tool() {
             # $1 = remote filename, $2 = local destination path
-            if ! curl -fsSL --retry 3 --retry-delay 2 "${gh_base}/$1" -o "$2"; then
+            if ! curl "${CURL_OPTS[@]}" "${gh_base}/$1" -o "$2"; then
                 echo "  ! GitHub raw unavailable for $1, retrying via jsDelivr mirror..."
-                curl -fsSL --retry 3 --retry-delay 2 "${cdn_base}/$1" -o "$2"
+                fetch_file "${cdn_base}/$1" "$2" || return 1
             fi
         }
-        _fetch_export_tool "export_model.py" "${SCRIPT_DIR}/export_model.py"
-        _fetch_export_tool "requirements.txt" "${SCRIPT_DIR}/export_requirements.txt"
+        _fetch_export_tool "export_model.py" "${SCRIPT_DIR}/export_model.py" || return 1
+        _fetch_export_tool "requirements.txt" "${SCRIPT_DIR}/export_requirements.txt" || return 1
         echo "  ✓ Export tools downloaded"
     fi
 
@@ -312,10 +360,16 @@ echo "------------------------------------------"
 
 mkdir -p "${DETECT_DIR}"
 local target_dir="${DETECT_DIR}/${DETECT_MODEL}/${DETECT_MODEL_PRECISION}"
+local detect_xml="${target_dir}/${DETECT_MODEL}.xml"
+local detect_bin="${target_dir}/${DETECT_MODEL}.bin"
 
-if [ -f "${target_dir}/${DETECT_MODEL}.xml" ] && [ -f "${target_dir}/${DETECT_MODEL}.bin" ]; then
+if is_valid_ir "${detect_xml}" "${detect_bin}"; then
     echo "  ✓ Detect model already exists (${DETECT_MODEL_PRECISION})"
 else
+    if [ -e "${detect_xml}" ] || [ -e "${detect_bin}" ]; then
+        echo "  ⚠ Existing detect model files are invalid, re-downloading..."
+        rm -rf "${target_dir}"
+    fi
     if [[ "${DETECT_MODEL}" == yolo* ]]; then
         # --- YOLO model: export via ultralytics ---
         echo "  Downloading and exporting ${DETECT_MODEL} (YOLO)..."
@@ -390,16 +444,14 @@ PYEOF
         local prec="${DETECT_MODEL_PRECISION:-FP16}"
         echo "  Downloading ${DETECT_MODEL} (${prec}) from OpenVINO Model Zoo..."
         mkdir -p "${target_dir}"
-        curl -fsSL -o "${target_dir}/${DETECT_MODEL}.xml" \
-            "${OMZ_BASE_URL}/${DETECT_MODEL}/${prec}/${DETECT_MODEL}.xml"
-        curl -fsSL -o "${target_dir}/${DETECT_MODEL}.bin" \
-            "${OMZ_BASE_URL}/${DETECT_MODEL}/${prec}/${DETECT_MODEL}.bin"
+        fetch_file "${OMZ_BASE_URL}/${DETECT_MODEL}/${prec}/${DETECT_MODEL}.xml" "${detect_xml}" || return 1
+        fetch_file "${OMZ_BASE_URL}/${DETECT_MODEL}/${prec}/${DETECT_MODEL}.bin" "${detect_bin}" || return 1
     fi
 
-    if [ -f "${target_dir}/${DETECT_MODEL}.xml" ] && [ -f "${target_dir}/${DETECT_MODEL}.bin" ]; then
+    if is_valid_ir "${detect_xml}" "${detect_bin}"; then
         echo "  ✓ Detect model ready (${DETECT_MODEL_PRECISION})"
     else
-        echo "  ✗ Detect model download/export failed"
+        report_invalid_ir "Detect model ${DETECT_MODEL} (${DETECT_MODEL_PRECISION})" "${detect_xml}" "${detect_bin}"
         return 1
     fi
 fi
@@ -464,30 +516,26 @@ echo "------------------------------------------"
 
 mkdir -p "${REID_DIR}"
 local target_dir="${REID_DIR}/${REID_MODEL}/${REID_MODEL_PRECISION}"
+local reid_xml="${target_dir}/${REID_MODEL}.xml"
+local reid_bin="${target_dir}/${REID_MODEL}.bin"
 
-if [ -f "${target_dir}/${REID_MODEL}.xml" ] && [ -f "${target_dir}/${REID_MODEL}.bin" ]; then
-    # Validate that the XML is a real OpenVINO IR (not an HTML error page)
-    if head -c 5 "${target_dir}/${REID_MODEL}.xml" | grep -q '<?xml'; then
-        echo "  ✓ ReID model already exists (${REID_MODEL_PRECISION})"
-    else
-        echo "  ⚠ ReID model XML is invalid (corrupted download), re-downloading..."
-        rm -f "${target_dir}/${REID_MODEL}.xml" "${target_dir}/${REID_MODEL}.bin"
+if is_valid_ir "${reid_xml}" "${reid_bin}"; then
+    echo "  ✓ ReID model already exists (${REID_MODEL_PRECISION})"
+else
+    if [ -e "${reid_xml}" ] || [ -e "${reid_bin}" ]; then
+        echo "  ⚠ Existing ReID model files are invalid, re-downloading..."
+        rm -f "${reid_xml}" "${reid_bin}"
     fi
-fi
-
-if [ ! -f "${target_dir}/${REID_MODEL}.xml" ] || [ ! -f "${target_dir}/${REID_MODEL}.bin" ]; then
     local prec="${REID_MODEL_PRECISION:-FP16}"
     echo "  Downloading ${REID_MODEL} (${prec}) from OpenVINO Model Zoo..."
     mkdir -p "${target_dir}"
-    curl -fsSL -o "${target_dir}/${REID_MODEL}.xml" \
-        "${OMZ_BASE_URL}/${REID_MODEL}/${prec}/${REID_MODEL}.xml"
-    curl -fsSL -o "${target_dir}/${REID_MODEL}.bin" \
-        "${OMZ_BASE_URL}/${REID_MODEL}/${prec}/${REID_MODEL}.bin"
+    fetch_file "${OMZ_BASE_URL}/${REID_MODEL}/${prec}/${REID_MODEL}.xml" "${reid_xml}" || return 1
+    fetch_file "${OMZ_BASE_URL}/${REID_MODEL}/${prec}/${REID_MODEL}.bin" "${reid_bin}" || return 1
 
-    if [ -f "${target_dir}/${REID_MODEL}.xml" ] && [ -f "${target_dir}/${REID_MODEL}.bin" ]; then
+    if is_valid_ir "${reid_xml}" "${reid_bin}"; then
         echo "  ✓ ReID model ready (${REID_MODEL_PRECISION})"
     else
-        echo "  ✗ ReID model download failed"
+        report_invalid_ir "ReID model ${REID_MODEL} (${REID_MODEL_PRECISION})" "${reid_xml}" "${reid_bin}"
         return 1
     fi
 fi
@@ -505,6 +553,10 @@ mkdir -p "${YOLO_MODELS_DIR}"
 if check_yolo_model; then
     echo "  ✓ YOLO model already exists"
 else
+    if [ -d "${YOLO_MODELS_DIR}/${YOLO_MODEL_NAME}" ]; then
+        echo "  ⚠ Existing YOLO pose model files are invalid, re-exporting..."
+        rm -rf "${YOLO_MODELS_DIR:?}/${YOLO_MODEL_NAME}"
+    fi
     echo "  Downloading and exporting ${YOLO_MODEL_NAME}..."
 
     if [ ! -d "${SCRIPT_DIR}/yolo-venv" ] || [ ! -f "${SCRIPT_DIR}/yolo-venv/bin/pip" ]; then
@@ -584,7 +636,9 @@ PYEOF
     if check_yolo_model; then
         echo "  ✓ YOLO model ready"
     else
-        echo "  ✗ YOLO export failed"
+        report_invalid_ir "YOLO pose model ${YOLO_MODEL_NAME}" \
+            "${YOLO_MODELS_DIR}/${YOLO_MODEL_NAME}/${YOLO_MODEL_NAME}.xml" \
+            "${YOLO_MODELS_DIR}/${YOLO_MODEL_NAME}/${YOLO_MODEL_NAME}.bin"
         return 1
     fi
 fi
@@ -632,6 +686,7 @@ VLM_LINES=0
 DETECT_LINES=0
 REID_LINES=0
 YOLO_LINES=0
+DEADLINE=$(( SECONDS + MODEL_DOWNLOAD_TIMEOUT_MIN * 60 ))
 while true; do
     if [ ${VLM_DONE} -eq 0 ] && ! kill -0 ${VLM_PID} 2>/dev/null; then
         wait ${VLM_PID} || VLM_RC=$?
@@ -669,6 +724,22 @@ while true; do
     if [ "${NEW_YOLO}" -gt "${YOLO_LINES}" ]; then
         sed -n "$((YOLO_LINES + 1)),${NEW_YOLO}p" "${YOLO_LOG}" | sed 's/^/  [POSE]   /'
         YOLO_LINES=${NEW_YOLO}
+    fi
+
+    if [ "${SECONDS}" -ge "${DEADLINE}" ]; then
+        echo "  ✗ Model download exceeded ${MODEL_DOWNLOAD_TIMEOUT_MIN} min; stopping unfinished downloads."
+        echo "    Check network/proxy settings, or raise the limit with MODEL_DOWNLOAD_TIMEOUT_MIN."
+        for job in VLM DETECT REID YOLO; do
+            done_var="${job}_DONE"
+            pid_var="${job}_PID"
+            if [ "${!done_var}" -eq 0 ]; then
+                kill_tree "${!pid_var}"
+                wait "${!pid_var}" 2>/dev/null || true
+                printf -v "${job}_RC" '%s' 124
+                printf -v "${job}_DONE" '%s' 1
+                echo "  ✗ ${job} download timed out"
+            fi
+        done
     fi
 
     if [ ${VLM_DONE} -eq 1 ] && [ ${DETECT_DONE} -eq 1 ] && [ ${REID_DONE} -eq 1 ] && [ ${YOLO_DONE} -eq 1 ]; then
